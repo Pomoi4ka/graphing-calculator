@@ -555,6 +555,7 @@ double expr(struct context *ctx, double x)
 double expr_lhs(struct context *ctx, double x)
 {
     if (ctx->expr == NULL) return 1.0/0.0;
+    if (ctx->expr->type != ET_BINOP) return 1.0/0.0;
     if (ctx->expr->as.e_binop.lhs == NULL) return 1.0/0.0;
     return eval_expr(ctx->expr->as.e_binop.lhs, x, &ctx->funcs);
 }
