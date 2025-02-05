@@ -564,15 +564,27 @@ double expr_rhs(struct context *ctx, double x)
     return eval_expr(ctx->expr->as.e_binop.rhs, x, &ctx->funcs);
 }
 
+double screen_to_world_x(struct context *ctx, int px)
+{
+    return (((double)px/ctx->border.w)*2 - 1)*ctx->scale - ctx->pos.x;
+}
+
+double world_to_screen_x(struct context *ctx, double px)
+{
+    return ((px + ctx->pos.x)/ctx->scale + 1)/2*ctx->border.w;
+}
+
+double world_to_screen_y(struct context *ctx, double py)
+{
+    return ((py + ctx->pos.y)/ctx->scale + 1)/2*ctx->border.w;
+}
+
 void render(struct context *ctx)
 {
     const int w = ctx->border.w;
     const int h = ctx->border.h;
+    const int zero = world_to_screen_y(ctx, 0);
 
-    const vec2d pos = ctx->pos;
-
-    const double width = ctx->scale;
-    const double y = (ctx->pos.y/width)/2*w;
     double x;
     int px = 0, i;
 
@@ -582,7 +594,7 @@ void render(struct context *ctx)
     for (; px < w; px += 1) {
         SDL_Rect r;
         double v;
-        x = (((double)px/w)*2 - 1)*width - pos.x;
+        x = screen_to_world_x(ctx, px);
         v = expr(ctx, x);
 
         if (ctx->expr && ctx->expr->type == ET_BINOP &&
@@ -598,30 +610,29 @@ void render(struct context *ctx)
             }
 
             if (!isfinite(v)) {
-                SDL_Rect r;
                 SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffb0a19f));
                 r.h = h; r.y = 0; r.x = px; r.w = 1;
                 SDL_RenderFillRect(ctx->renderer, &r);
             }
 
             SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
-            SDL_RenderDrawPoint(ctx->renderer, px, ((-expr_lhs(ctx, x)/width) + 1)/2*h + y);
+            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -expr_lhs(ctx, x)));
             SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffff00ff));
-            SDL_RenderDrawPoint(ctx->renderer, px, ((-expr_rhs(ctx, x)/width) + 1)/2*h + y);
+            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -expr_rhs(ctx, x)));
         } else {
             SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
-            SDL_RenderDrawPoint(ctx->renderer, px, ((-v/width) + 1)/2*h + y);
+            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -v));
         }
     }
 
     SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffffffff));
     for (i = -100; i < 100; ++i) {
-        int x = ((((double)i + pos.x)/width) + 1)/2*w;
-        SDL_RenderDrawLine(ctx->renderer, x, h/2 - 3 + y, x, h/2 + 3 + y);
+        int x = world_to_screen_x(ctx, i);
+        SDL_RenderDrawLine(ctx->renderer, x, zero + 3, x, zero - 3);
     }
 
-    SDL_RenderDrawLine(ctx->renderer, 0, h/2 + y, w, h/2 + y);
-    x = (((double)ctx->cursor.x/w)*2 - 1)*width - pos.x;
+    SDL_RenderDrawLine(ctx->renderer, 0, zero, w, zero);
+    x = screen_to_world_x(ctx, ctx->cursor.x);
     render_text(ctx, ctx->cursor.x, ctx->cursor.y - ctx->text_size - ctx->window_size.y + h, "%lf, %lf", x, expr(ctx, x));
     SDL_RenderSetViewport(ctx->renderer, NULL);
 }
@@ -635,7 +646,6 @@ void render_expr(struct context *ctx)
 {
     SDL_Rect cursor;
     int text_w;
-    int w = ctx->border.w;
     int h = ctx->border.h;
     SDL_RenderSetViewport(ctx->renderer, &ctx->border);
 
@@ -833,8 +843,13 @@ void handle_keyboard(struct context *ctx, SDL_Event *event)
         if ((size_t)ctx->expr_cur_pos >= strlen(ctx->expr_cstr)) break;
         ctx->expr_cur_pos++;
     } break;
+    case SDLK_UP: {
+        char *text = SDL_GetClipboardText();
+        strncpy(ctx->expr_cstr, text, sizeof(ctx->expr_cstr));
+        SDL_free(text);
+    } break;
     case SDLK_DOWN: {
-        print_expr(ctx->expr, 0);
+        printf("%s\n", ctx->expr_cstr);
     } break;
     }
 }
