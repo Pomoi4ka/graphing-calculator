@@ -127,7 +127,9 @@ enum op {
     OP_LTE,
     OP_GT,
     OP_GTE,
-    OP_EQ
+    OP_EQ,
+    OP_OR,
+    OP_AND
 };
 
 struct expr_binop {
@@ -170,6 +172,8 @@ const char *op_fmt(enum op op)
     case OP_LT: return "<";
     case OP_LTE: return "<=";
     case OP_EQ: return "=";
+    case OP_OR: return "|";
+    case OP_AND: return "&";
     }
     return "unknown";
 }
@@ -213,6 +217,8 @@ int get_op(String_View sv) {
     case '<': return OP_LT;
     case '>': return OP_GT;
     case '=': return OP_EQ;
+    case '&': return OP_AND;
+    case '|': return OP_OR;
     }
 
     return -1;
@@ -221,14 +227,15 @@ int get_op(String_View sv) {
 int op_prec(enum op op)
 {
     switch (op) {
+    case OP_AND: case OP_OR: return 0;
     case OP_EQ:
     case OP_GT: case OP_GTE:
     case OP_LT: case OP_LTE:
-        return 0;
-    case OP_ADD: return 1;
-    case OP_SUB: return 2;
-    case OP_MUL: case OP_DIV: return 3;
-    case OP_POW: return 4;
+        return 1;
+    case OP_ADD: return 2;
+    case OP_SUB: return 3;
+    case OP_MUL: case OP_DIV: return 4;
+    case OP_POW: return 5;
     }
     assert(0 && "unreachable");
 }
@@ -389,6 +396,8 @@ double eval_expr(Expr *expr, double x, struct functions *fncs)
         lhs = eval_expr(expr->as.e_binop.lhs, x, fncs);
         rhs = eval_expr(expr->as.e_binop.rhs, x, fncs);
         switch (expr->as.e_binop.op) {
+        case OP_OR: return isfinite(lhs) && isfinite(rhs) ? lhs || rhs : 1.0/0.0;
+        case OP_AND: return isfinite(lhs) && isfinite(rhs) ? lhs && rhs : 1.0/0.0;
         case OP_EQ: return isfinite(lhs) && isfinite(rhs) ? fabs(lhs - rhs) <= 1e-3 : 1.0/0.0;
         case OP_LTE: return isfinite(lhs) && isfinite(rhs) ? lhs <= rhs : 1.0/0.0;
         case OP_GTE: return isfinite(lhs) && isfinite(rhs) ? lhs >= rhs : 1.0/0.0;
@@ -604,7 +613,9 @@ void render(struct context *ctx)
              (ctx->expr->as.e_binop.op == OP_LT) ||
              (ctx->expr->as.e_binop.op == OP_GTE) ||
              (ctx->expr->as.e_binop.op == OP_LTE) ||
-             (ctx->expr->as.e_binop.op == OP_EQ))) {
+             (ctx->expr->as.e_binop.op == OP_EQ) ||
+             (ctx->expr->as.e_binop.op == OP_OR) ||
+             (ctx->expr->as.e_binop.op == OP_AND))) {
             if (v) {
                 SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffcf32b0));
                 r.h = h; r.y = 0; r.x = px; r.w = 1;
