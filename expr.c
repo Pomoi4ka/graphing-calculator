@@ -204,10 +204,14 @@ Expr *pool_new_expr(Expr_Pool *pool)
     return ptr;
 }
 
+#define NO_OP (1<<3)
+
 int get_op(char c) {
     switch (c) {
     case '+': return OP_ADD;
     case '-': return OP_SUB;
+    case '(': case 'x':
+         return OP_MUL|NO_OP;
     case '*': return OP_MUL;
     case '/': return OP_DIV;
     case '^': return OP_POW;
@@ -317,15 +321,15 @@ Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec)
         *whole = sv_trim_left(*whole);
         if (whole->count == 0) break;
         op = get_op(whole->data[0]);
-        if (op_prec(op) < prec) break;
+        if (op_prec(op & ~NO_OP) < prec) break;
 
         lhs = expr;
         expr = pool_new_expr(pool);
         expr->type = ET_BINOP;
         expr->as.e_binop.lhs = lhs;
-        expr->as.e_binop.op = op;
-        sv_chop(whole, 1);
-        expr->as.e_binop.rhs = parse_expr(pool, whole, op_prec(op));
+        expr->as.e_binop.op = op & ~NO_OP;
+        if ((op & NO_OP) == 0) sv_chop(whole, 1);
+        expr->as.e_binop.rhs = parse_expr(pool, whole, op_prec(op & ~NO_OP));
         if (expr->as.e_binop.rhs == NULL) return NULL;
     }
 
@@ -432,6 +436,17 @@ struct function log_function(void)
     return f;
 }
 
+struct function sqrt_function(void)
+{
+    struct function f;
+
+    f.name = "sqrt";
+    f.arity = 1;
+    f.arities.a1 = sqrt;
+
+    return f;
+}
+
 int main(int argc, char **argv)
 {
     Expr_Pool pool;
@@ -448,6 +463,7 @@ int main(int argc, char **argv)
     x = parse_expr_cstr(&pool, argv[2]);
 
     add_function(&fncs, log_function());
+    add_function(&fncs, sqrt_function());
     if (expr != NULL) {
         print_expr(expr, 0);
         printf("%f\n", eval_expr(expr, x, &fncs));
