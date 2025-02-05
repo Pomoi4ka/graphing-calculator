@@ -225,7 +225,7 @@ int op_prec(enum op op)
     case OP_ADD: return 0;
     case OP_SUB: return 1;
     case OP_MUL: case OP_DIV: return 2;
-    case OP_POW: return 2;
+    case OP_POW: return 3;
     }
     assert(0 && "unreachable");
 }
@@ -380,7 +380,6 @@ double eval_expr(Expr *expr, Expr *x, struct functions *fncs)
         double lhs, rhs;
         lhs = eval_expr(expr->as.e_binop.lhs, x, fncs);
         rhs = eval_expr(expr->as.e_binop.rhs, x, fncs);
-        printf("%s: %f, %f\n", op_fmt(expr->as.e_binop.op), lhs, rhs);
         switch (expr->as.e_binop.op) {
         case OP_ADD: return lhs + rhs;
         case OP_SUB: return lhs - rhs;
