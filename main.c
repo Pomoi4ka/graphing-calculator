@@ -279,7 +279,7 @@ int parse_term(Expr **expr, Expr_Pool *pool, String_View *whole)
         sv_chop(whole, 1);
         *expr = pool_new_expr(pool);
         (*expr)->type = ET_UNARY;
-        (*expr)->as.e_unary = parse_expr(pool, whole, -1);
+        (*expr)->as.e_unary = parse_expr(pool, whole, 10);
         return 1;
     }
 
@@ -389,7 +389,7 @@ double eval_expr(Expr *expr, double x, struct functions *fncs)
         lhs = eval_expr(expr->as.e_binop.lhs, x, fncs);
         rhs = eval_expr(expr->as.e_binop.rhs, x, fncs);
         switch (expr->as.e_binop.op) {
-        case OP_EQ: return isfinite(lhs) && isfinite(rhs) ? lhs == rhs : 1.0/0.0;
+        case OP_EQ: return isfinite(lhs) && isfinite(rhs) ? fabs(lhs - rhs) <= 1e-3 : 1.0/0.0;
         case OP_LTE: return isfinite(lhs) && isfinite(rhs) ? lhs <= rhs : 1.0/0.0;
         case OP_GTE: return isfinite(lhs) && isfinite(rhs) ? lhs >= rhs : 1.0/0.0;
         case OP_LT: return isfinite(lhs) && isfinite(rhs) ? lhs < rhs : 1.0/0.0;
@@ -554,6 +554,7 @@ double expr(struct context *ctx, double x)
 
 double expr_lhs(struct context *ctx, double x)
 {
+    if (ctx->expr == NULL) return 1.0/0.0;
     if (ctx->expr->as.e_binop.lhs == NULL) return 1.0/0.0;
     return eval_expr(ctx->expr->as.e_binop.lhs, x, &ctx->funcs);
 }
@@ -633,7 +634,7 @@ void render(struct context *ctx)
 
     SDL_RenderDrawLine(ctx->renderer, 0, zero, w, zero);
     x = screen_to_world_x(ctx, ctx->cursor.x);
-    render_text(ctx, ctx->cursor.x, ctx->cursor.y - ctx->text_size - ctx->window_size.y + h, "%lf, %lf", x, expr(ctx, x));
+    render_text(ctx, ctx->cursor.x, ctx->cursor.y - ctx->text_size - ctx->window_size.y + h, "%lf, %lf", x, expr_lhs(ctx, x));
     SDL_RenderSetViewport(ctx->renderer, NULL);
 }
 
@@ -850,6 +851,9 @@ void handle_keyboard(struct context *ctx, SDL_Event *event)
     } break;
     case SDLK_DOWN: {
         printf("%s\n", ctx->expr_cstr);
+    } break;
+    case SDLK_RETURN: {
+        print_expr(ctx->expr, 0);
     } break;
     }
 }
