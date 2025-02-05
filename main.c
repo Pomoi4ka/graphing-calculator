@@ -30,18 +30,15 @@ struct context {
     vec2i window_size;
     int text_fg;
     int text_size;
+    int quit;
 
     SDL_Rect border;
 
     SDL_Renderer *renderer;
     SDL_Texture *texture;
     TTF_Font *font;
+    SDL_Window *window;
 };
-
-SDL_Color color(int v)
-{
-    return *(SDL_Color*)&v;
-}
 
 #define MIN(x, y) ((x) < (y) ? (x) : (y))
 
@@ -57,7 +54,7 @@ void render_text(struct context *ctx, int x, int y, const char *fmt, ...)
     vsprintf(buf, fmt, va);
     va_end(va);
 
-    sfc = TTF_RenderUTF8_Blended(ctx->font, buf, color(ctx->text_fg));
+    sfc = TTF_RenderUTF8_Blended(ctx->font, buf, *(SDL_Color*)&ctx->text_fg);
 
     dst.w = MIN(sfc->w, ctx->border.w);
     dst.h = MIN(sfc->h, ctx->border.h);
@@ -145,126 +142,147 @@ void render_expr(struct context *ctx)
 
 void interpolate(struct context *ctx)
 {
-    const float k = 0.1;
+    const float k = 0.3;
     ctx->scale = fmaxf((ctx->target_scale - ctx->scale)*k + ctx->scale, 1e-2);
     ctx->pos.x = (ctx->target_pos.x - ctx->pos.x)*k + ctx->pos.x;
     ctx->pos.y = (ctx->target_pos.y - ctx->pos.y)*k + ctx->pos.y;
 }
 
+int init_ctx(struct context *ctx);
+void deinit_ctx(struct context *ctx);
+void handle_events(struct context *ctx);
+void set_render_border(struct context *ctx, int x, int y, int w, int h);
+
 int main(void)
 {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
-    int quit = 0;
-
     struct context ctx = {0};
-    ctx.target_scale = ctx.scale = 6;
-    ctx.window_size.x = 800;
-    ctx.window_size.x = 600;
+
+    if (init_ctx(&ctx) < 0) {
+        return 1;
+    }
+
+    while (!ctx.quit) {
+        const int expr_height = 60;
+        handle_events(&ctx);
+        interpolate(&ctx);
+
+        SDL_SetRenderDrawColor(ctx.renderer, HEXCOLOR(0xff181818));
+        SDL_RenderClear(ctx.renderer);
+
+        set_render_border(&ctx, 0, 0, ctx.window_size.x, expr_height);
+        render_expr(&ctx);
+
+        set_render_border(&ctx, 0, expr_height, ctx.window_size.x, ctx.window_size.y - expr_height);
+        render(&ctx);
+
+        SDL_RenderPresent(ctx.renderer);
+    }
+
+    deinit_ctx(&ctx);
+    return 0;
+}
+
+void deinit_ctx(struct context *ctx)
+{
+    TTF_CloseFont(ctx->font);
+    TTF_Quit();
+
+    SDL_DestroyRenderer(ctx->renderer);
+    SDL_DestroyWindow(ctx->window);
+
+    SDL_Quit();
+}
+
+int init_ctx(struct context *ctx)
+{
+    ctx->target_scale = ctx->scale = 6;
+    ctx->window_size.x = 800;
+    ctx->window_size.x = 600;
 
     if (SDL_Init(SDL_INIT_VIDEO) < 0) {
         fprintf(stderr, "ERROR: could not initialize SDL: %s\n",
                 SDL_GetError());
-        return 1;
+        return -1;
     }
 
     if (TTF_Init() < 0) {
         fprintf(stderr, "ERROR: could not initialize TTF: %s\n",
                 TTF_GetError());
-        return 1;
+        return -1;
     }
 
-    ctx.text_size = 24;
-    ctx.font = TTF_OpenFont("font.ttf", ctx.text_size);
-    if (ctx.font == NULL) {
+    ctx->text_size = 24;
+    ctx->font = TTF_OpenFont("font.ttf", ctx->text_size);
+    if (ctx->font == NULL) {
         fprintf(stderr, "ERROR: could not open font: %s\n",
                 TTF_GetError());
-        return 1;
+        return -1;
     }
 
-    window = SDL_CreateWindow("Graphing Calculator", SDL_WINDOWPOS_CENTERED,
-                              SDL_WINDOWPOS_CENTERED, ctx.window_size.x,
-                              ctx.window_size.y, SDL_WINDOW_RESIZABLE|SDL_WINDOW_OPENGL);
-    if (window == NULL) {
+    ctx->window = SDL_CreateWindow("Graphing Calculator", SDL_WINDOWPOS_CENTERED,
+                              SDL_WINDOWPOS_CENTERED, ctx->window_size.x,
+                              ctx->window_size.y, SDL_WINDOW_RESIZABLE|SDL_WINDOW_OPENGL);
+    if (ctx->window == NULL) {
         fprintf(stderr, "ERROR: could not create window: %s\n",
                 SDL_GetError());
-        return 1;
+        return -1;
     }
 
-    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
-    if (renderer == NULL) {
+    ctx->renderer = SDL_CreateRenderer(ctx->window, -1, SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
+    if (ctx->renderer == NULL) {
         fprintf(stderr, "ERROR: could not create renderer: %s\n",
                 SDL_GetError());
-        return 1;
+        return -1;
     }
 
-    ctx.renderer = renderer;
-    ctx.texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING,
-                                    ctx.window_size.x, ctx.window_size.y);
-    SDL_SetTextureBlendMode(ctx.texture, SDL_BLENDMODE_BLEND);
+    ctx->texture = SDL_CreateTexture(ctx->renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING,
+                                    ctx->window_size.x, ctx->window_size.y);
+    SDL_SetTextureBlendMode(ctx->texture, SDL_BLENDMODE_BLEND);
 
-    while (!quit) {
-        const int expr_height = 60;
-
-        SDL_Event event;
-        while (SDL_PollEvent(&event)) {
-            switch (event.type) {
-            case SDL_QUIT: quit = 1; break;
-            case SDL_MOUSEWHEEL: {
-                ctx.target_scale += event.wheel.y*-ctx.scale*0.1;
-            } break;
-            case SDL_MOUSEMOTION: {
-                if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx.target_pos.x += event.motion.xrel*ctx.scale*0.001;
-                if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx.target_pos.y += event.motion.yrel*ctx.scale*0.001;
-                ctx.cursor.x = event.motion.x;
-                ctx.cursor.y = event.motion.y;
-            } break;
-            case SDL_WINDOWEVENT: {
-                switch (event.window.event) {
-                case SDL_WINDOWEVENT_RESIZED: {
-                    ctx.window_size.x = event.window.data1;
-                    ctx.window_size.y = event.window.data2;
-                    SDL_DestroyTexture(ctx.texture);
-                    ctx.texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
-                                                    SDL_TEXTUREACCESS_STREAMING, ctx.window_size.x,
-                                                    ctx.window_size.y);
-                    SDL_SetTextureBlendMode(ctx.texture, SDL_BLENDMODE_BLEND);
-                } break;
-                }
-            } break;
-            }
-        }
-
-        interpolate(&ctx);
-
-        SDL_SetRenderDrawColor(renderer, HEXCOLOR(0xff181818));
-        SDL_RenderClear(renderer);
-
-        ctx.border.x = 0;
-        ctx.border.y = 0;
-
-        ctx.border.w = ctx.window_size.x;
-        ctx.border.h = expr_height;
-
-        render_expr(&ctx);
-
-        ctx.border.x = 0;
-        ctx.border.y = expr_height;
-
-        ctx.border.w = ctx.window_size.x;
-        ctx.border.h = ctx.window_size.y - expr_height;
-
-        render(&ctx);
-
-        SDL_RenderPresent(renderer);
-    }
-
-    TTF_CloseFont(ctx.font);
-    TTF_Quit();
-
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
-
-    SDL_Quit();
     return 0;
+}
+
+void on_window_event(struct context *ctx, SDL_Event *event)
+{
+    switch (event->window.event) {
+    case SDL_WINDOWEVENT_RESIZED: {
+        ctx->window_size.x = event->window.data1;
+        ctx->window_size.y = event->window.data2;
+        SDL_DestroyTexture(ctx->texture);
+        ctx->texture = SDL_CreateTexture(ctx->renderer, SDL_PIXELFORMAT_RGBA8888,
+                                         SDL_TEXTUREACCESS_STREAMING, ctx->window_size.x,
+                                         ctx->window_size.y);
+        SDL_SetTextureBlendMode(ctx->texture, SDL_BLENDMODE_BLEND);
+    } break;
+    }
+}
+
+void handle_events(struct context *ctx)
+{
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+        case SDL_QUIT: ctx->quit = 1; break;
+        case SDL_MOUSEWHEEL: {
+            ctx->target_scale += event.wheel.y*-ctx->scale*0.1;
+        } break;
+        case SDL_MOUSEMOTION: {
+            if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx->target_pos.x += event.motion.xrel*ctx->scale*0.001;
+            if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx->target_pos.y += event.motion.yrel*ctx->scale*0.001;
+            ctx->cursor.x = event.motion.x;
+            ctx->cursor.y = event.motion.y;
+        } break;
+        case SDL_WINDOWEVENT: {
+            on_window_event(ctx, &event);
+        } break;
+        }
+    }
+}
+
+void set_render_border(struct context *ctx, int x, int y, int w, int h)
+{
+    ctx->border.x = x;
+    ctx->border.y = y;
+    ctx->border.w = w;
+    ctx->border.h = h;
 }
