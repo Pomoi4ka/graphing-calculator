@@ -218,8 +218,9 @@ int get_op(char c) {
 int op_prec(enum op op)
 {
     switch (op) {
-    case OP_ADD: case OP_SUB: return 0;
-    case OP_MUL: case OP_DIV: return 1;
+    case OP_ADD: return 0;
+    case OP_SUB: return 1;
+    case OP_MUL: case OP_DIV: return 2;
     case OP_POW: return 2;
     }
     assert(0 && "unreachable");
@@ -325,6 +326,7 @@ Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec)
         expr->as.e_binop.op = op;
         sv_chop(whole, 1);
         expr->as.e_binop.rhs = parse_expr(pool, whole, op_prec(op));
+        if (expr->as.e_binop.rhs == NULL) return NULL;
     }
 
     return expr;
@@ -366,14 +368,15 @@ struct function *find_function(struct functions *fncs, String_View name)
     return NULL;
 }
 
-double eval_expr(Expr *expr, struct functions *fncs)
+double eval_expr(Expr *expr, Expr *x, struct functions *fncs)
 {
     switch (expr->type) {
     case ET_CONST: return expr->as.e_const;
     case ET_BINOP: {
         double lhs, rhs;
-        lhs = eval_expr(expr->as.e_binop.lhs, fncs);
-        rhs = eval_expr(expr->as.e_binop.rhs, fncs);
+        lhs = eval_expr(expr->as.e_binop.lhs, x, fncs);
+        rhs = eval_expr(expr->as.e_binop.rhs, x, fncs);
+        printf("%s: %f, %f\n", op_fmt(expr->as.e_binop.op), lhs, rhs);
         switch (expr->as.e_binop.op) {
         case OP_ADD: return lhs + rhs;
         case OP_SUB: return lhs - rhs;
@@ -393,15 +396,21 @@ double eval_expr(Expr *expr, struct functions *fncs)
 
         switch (f->arity) {
         case 1: {
-            double a1 = eval_expr(expr->as.e_funcall.args.items[0], fncs);
+            double a1 = eval_expr(expr->as.e_funcall.args.items[0], x, fncs);
             return f->arities.a1(a1);
         } break;
         case 2: {
-            double a1 = eval_expr(expr->as.e_funcall.args.items[0], fncs);
-            double a2 = eval_expr(expr->as.e_funcall.args.items[1], fncs);
+            double a1 = eval_expr(expr->as.e_funcall.args.items[0], x, fncs);
+            double a2 = eval_expr(expr->as.e_funcall.args.items[1], x, fncs);
             return f->arities.a2(a1, a2);
         } break;
         }
+    } break;
+    case ET_VAR: {
+        return eval_expr(x, NULL, fncs);
+    } break;
+    case ET_UNARY: {
+        return -eval_expr(expr->as.e_unary, x, fncs);
     } break;
     }
     assert(0 && "not implemented");
@@ -426,20 +435,25 @@ struct function log_function(void)
 int main(int argc, char **argv)
 {
     Expr_Pool pool;
-    Expr *expr;
+    Expr *expr, *x;
     struct functions fncs = {0};
 
-    if (argc < 2) {
+    if (argc < 3) {
         fprintf(stderr, "ERROR: expr expected\n");
         return 1;
     }
 
     pool = new_expr_pool();
     expr = parse_expr_cstr(&pool, argv[1]);
-    print_expr(expr, 0);
+    x = parse_expr_cstr(&pool, argv[2]);
 
     add_function(&fncs, log_function());
-    printf("%f\n", eval_expr(expr, &fncs));
+    if (expr != NULL) {
+        print_expr(expr, 0);
+        printf("%f\n", eval_expr(expr, x, &fncs));
+    } else {
+        printf("Nil expr\n");
+    }
     printf("%d\n", pool.pos);
     free(pool.mem);
 
