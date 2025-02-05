@@ -96,6 +96,19 @@ int sv_eq_cstr(String_View sv, const char *cstr)
     return *cstr == '\0';
 }
 
+int sv_starts_with(String_View sv, const char *prefix)
+{
+    size_t prefix_len = strlen(prefix);
+    size_t i = 0;
+
+    if (prefix_len > sv.count) return 0;
+
+    for (; i < prefix_len; ++i) {
+        if (prefix[i] != sv.data[i]) return 0;
+    }
+    return 1;
+}
+
 enum expr_type {
     ET_BINOP,
     ET_FUNCALL,
@@ -109,7 +122,12 @@ enum op {
     OP_ADD,
     OP_MUL,
     OP_DIV,
-    OP_POW
+    OP_POW,
+    OP_LT,
+    OP_LTE,
+    OP_GT,
+    OP_GTE,
+    OP_EQ
 };
 
 struct expr_binop {
@@ -147,6 +165,11 @@ const char *op_fmt(enum op op)
     case OP_DIV: return "/";
     case OP_MUL: return "*";
     case OP_POW: return "^";
+    case OP_GTE: return ">=";
+    case OP_GT: return ">";
+    case OP_LT: return "<";
+    case OP_LTE: return "<=";
+    case OP_EQ: return "=";
     }
     return "unknown";
 }
@@ -173,10 +196,13 @@ Expr *pool_new_expr(Expr_Pool *pool)
     return ptr;
 }
 
-#define NO_OP (1<<3)
+#define NO_OP (1<<5)
 
-int get_op(char c) {
-    switch (c) {
+int get_op(String_View sv) {
+    if (!sv.count) return -1;
+    if (sv_starts_with(sv, ">=")) return OP_GTE;
+    if (sv_starts_with(sv, "<=")) return OP_LTE;
+    switch (sv.data[0]) {
     case '+': return OP_ADD;
     case '-': return OP_SUB;
     case '(': case 'x':
@@ -184,17 +210,25 @@ int get_op(char c) {
     case '*': return OP_MUL;
     case '/': return OP_DIV;
     case '^': return OP_POW;
+    case '<': return OP_LT;
+    case '>': return OP_GT;
+    case '=': return OP_EQ;
     }
+
     return -1;
 }
 
 int op_prec(enum op op)
 {
     switch (op) {
-    case OP_ADD: return 0;
-    case OP_SUB: return 1;
-    case OP_MUL: case OP_DIV: return 2;
-    case OP_POW: return 3;
+    case OP_EQ:
+    case OP_GT: case OP_GTE:
+    case OP_LT: case OP_LTE:
+        return 0;
+    case OP_ADD: return 1;
+    case OP_SUB: return 2;
+    case OP_MUL: case OP_DIV: return 3;
+    case OP_POW: return 4;
     }
     assert(0 && "unreachable");
 }
@@ -289,7 +323,7 @@ Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec)
         int op;
         *whole = sv_trim_left(*whole);
         if (whole->count == 0) break;
-        op = get_op(whole->data[0]);
+        op = get_op(*whole);
         if (op < 0) return NULL;
         if (op_prec(op & ~NO_OP) < prec) break;
 
@@ -298,7 +332,7 @@ Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec)
         expr->type = ET_BINOP;
         expr->as.e_binop.lhs = lhs;
         expr->as.e_binop.op = op & ~NO_OP;
-        if ((op & NO_OP) == 0) sv_chop(whole, 1);
+        if ((op & NO_OP) == 0) sv_chop(whole, strlen(op_fmt(op)));
         expr->as.e_binop.rhs = parse_expr(pool, whole, op_prec(op & ~NO_OP));
         if (expr->as.e_binop.rhs == NULL) return NULL;
     }
@@ -312,13 +346,15 @@ Expr *parse_expr_cstr(Expr_Pool *pool, const char *cstr)
     return parse_expr(pool, &whole, -1);
 }
 
+union arity_func {
+    double (*a1)(double);
+    double (*a2)(double, double);
+};
+
 struct function {
     const char *name;
     int arity;
-    union {
-        double (*a1)(double);
-        double (*a2)(double, double);
-    } arities;
+    union arity_func arities;
 };
 
 struct functions {
@@ -343,8 +379,9 @@ struct function *find_function(struct functions *fncs, String_View name)
     return NULL;
 }
 
-double eval_expr(Expr *expr, Expr *x, struct functions *fncs)
+double eval_expr(Expr *expr, double x, struct functions *fncs)
 {
+    if (expr == NULL) return 1.0/0.0;
     switch (expr->type) {
     case ET_CONST: return expr->as.e_const;
     case ET_BINOP: {
@@ -352,6 +389,11 @@ double eval_expr(Expr *expr, Expr *x, struct functions *fncs)
         lhs = eval_expr(expr->as.e_binop.lhs, x, fncs);
         rhs = eval_expr(expr->as.e_binop.rhs, x, fncs);
         switch (expr->as.e_binop.op) {
+        case OP_EQ: return isfinite(lhs) && isfinite(rhs) ? lhs == rhs : 1.0/0.0;
+        case OP_LTE: return isfinite(lhs) && isfinite(rhs) ? lhs <= rhs : 1.0/0.0;
+        case OP_GTE: return isfinite(lhs) && isfinite(rhs) ? lhs >= rhs : 1.0/0.0;
+        case OP_LT: return isfinite(lhs) && isfinite(rhs) ? lhs < rhs : 1.0/0.0;
+        case OP_GT: return isfinite(lhs) && isfinite(rhs) ? lhs > rhs : 1.0/0.0;
         case OP_ADD: return lhs + rhs;
         case OP_SUB: return lhs - rhs;
         case OP_MUL: return lhs * rhs;
@@ -381,7 +423,9 @@ double eval_expr(Expr *expr, Expr *x, struct functions *fncs)
         }
     } break;
     case ET_VAR: {
-        return eval_expr(x, NULL, fncs);
+        if (sv_eq_cstr(expr->as.e_var, "x")) return x;
+        if (sv_eq_cstr(expr->as.e_var, "t")) return SDL_GetTicks64()/1000.f;
+        return 1.0/0.0;
     } break;
     case ET_UNARY: {
         return -eval_expr(expr->as.e_unary, x, fncs);
@@ -406,13 +450,27 @@ struct function log_function(void)
     return f;
 }
 
-struct function sqrt_function(void)
+union arity_func a1(double (*f)(double))
+{
+    union arity_func result;
+    result.a1 = f;
+    return result;
+}
+
+union arity_func a2(double (*f)(double, double))
+{
+    union arity_func result;
+    result.a2 = f;
+    return result;
+}
+
+struct function function(const char *name, int arity, union arity_func func)
 {
     struct function f;
 
-    f.name = "sqrt";
-    f.arity = 1;
-    f.arities.a1 = sqrt;
+    f.name = name;
+    f.arity = arity;
+    f.arities.a1 = *(double (**)(double))&func;
 
     return f;
 }
@@ -490,12 +548,20 @@ int render_text(struct context *ctx, int x, int y, const char *fmt, ...)
 
 double expr(struct context *ctx, double x)
 {
-    Expr expr_x;
-    expr_x.type = ET_CONST;
-    expr_x.as.e_const = x;
     if (ctx->expr == NULL) return 1.0/0.0;
+    return eval_expr(ctx->expr, x, &ctx->funcs);
+}
 
-    return eval_expr(ctx->expr, &expr_x, &ctx->funcs);
+double expr_lhs(struct context *ctx, double x)
+{
+    if (ctx->expr->as.e_binop.lhs == NULL) return 1.0/0.0;
+    return eval_expr(ctx->expr->as.e_binop.lhs, x, &ctx->funcs);
+}
+
+double expr_rhs(struct context *ctx, double x)
+{
+    if (ctx->expr->as.e_binop.rhs == NULL) return 1.0/0.0;
+    return eval_expr(ctx->expr->as.e_binop.rhs, x, &ctx->funcs);
 }
 
 void render(struct context *ctx)
@@ -514,31 +580,38 @@ void render(struct context *ctx)
     SDL_RenderSetViewport(ctx->renderer, &ctx->border);
 
     for (; px < w; px += 1) {
+        SDL_Rect r;
         double v;
         x = (((double)px/w)*2 - 1)*width - pos.x;
         v = expr(ctx, x);
 
-         if (v >= 0) {
-             SDL_Rect r;
-             SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffcf32b0));
-             r.h = h;
-             r.y = 0;
-             r.x = px;
-             r.w = 1;
-             SDL_RenderFillRect(ctx->renderer, &r);
-         }
+        if (ctx->expr && ctx->expr->type == ET_BINOP &&
+            ((ctx->expr->as.e_binop.op == OP_GT) ||
+             (ctx->expr->as.e_binop.op == OP_LT) ||
+             (ctx->expr->as.e_binop.op == OP_GTE) ||
+             (ctx->expr->as.e_binop.op == OP_LTE) ||
+             (ctx->expr->as.e_binop.op == OP_EQ))) {
+            if (v) {
+                SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffcf32b0));
+                r.h = h; r.y = 0; r.x = px; r.w = 1;
+                SDL_RenderFillRect(ctx->renderer, &r);
+            }
 
-         if (!isfinite(v)) {
-             SDL_Rect r;
-             SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffb0a19f));
-             r.h = h;
-             r.y = 0;
-             r.x = px;
-             r.w = 1;
-             SDL_RenderFillRect(ctx->renderer, &r);
-         }
-         SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
-         SDL_RenderDrawPoint(ctx->renderer, px, ((-v/width) + 1)/2*h + y);
+            if (!isfinite(v)) {
+                SDL_Rect r;
+                SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffb0a19f));
+                r.h = h; r.y = 0; r.x = px; r.w = 1;
+                SDL_RenderFillRect(ctx->renderer, &r);
+            }
+
+            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
+            SDL_RenderDrawPoint(ctx->renderer, px, ((-expr_lhs(ctx, x)/width) + 1)/2*h + y);
+            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffff00ff));
+            SDL_RenderDrawPoint(ctx->renderer, px, ((-expr_rhs(ctx, x)/width) + 1)/2*h + y);
+        } else {
+            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
+            SDL_RenderDrawPoint(ctx->renderer, px, ((-v/width) + 1)/2*h + y);
+        }
     }
 
     SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffffffff));
@@ -681,7 +754,11 @@ int init_ctx(struct context *ctx)
 
     ctx->expr_pool = new_expr_pool();
     add_function(&ctx->funcs, log_function());
-    add_function(&ctx->funcs, sqrt_function());
+    add_function(&ctx->funcs, function("sqrt", 1, a1(sqrt)));
+    add_function(&ctx->funcs, function("sin", 1, a1(sin)));
+    add_function(&ctx->funcs, function("cos", 1, a1(cos)));
+    add_function(&ctx->funcs, function("tan", 1, a1(tan)));
+    add_function(&ctx->funcs, function("mod", 2, a2(fmod)));
 
     return 0;
 }
