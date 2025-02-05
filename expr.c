@@ -215,7 +215,15 @@ int get_op(char c) {
     return -1;
 }
 
-Expr *parse_expr(Expr_Pool *pool, String_View *);
+int op_prec(enum op op)
+{
+    switch (op) {
+    case OP_ADD: case OP_SUB: return 0;
+    case OP_MUL: case OP_DIV: return 1;
+    case OP_POW: return 2;
+    }
+    assert(0 && "unreachable");
+}
 
 int isconst(int c)
 {
@@ -232,35 +240,38 @@ int isconst(int c)
         (da)->items[(da)->count++] = x;                                 \
     } while (0)
 
+Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec);
+
 int parse_funcall_args(struct func_args *args, Expr_Pool *pool, String_View *whole)
 {
     memset(args, 0, sizeof *args);
     while (whole->count && whole->data[0] != ')') {
-        Expr *expr = parse_expr(pool, whole);
+        Expr *expr = parse_expr(pool, whole, -1);
         if (expr == NULL) return 0;
         da_append(args, expr);
         if (whole->count && whole->data[0] != ',') break;
+        sv_chop(whole, 1);
     }
     return 1;
 }
 
 int parse_term(Expr **expr, Expr_Pool *pool, String_View *whole)
 {
+    *whole = sv_trim_left(*whole);
     if (whole->count == 0) {
         return 0;
     }
-
     switch (whole->data[0]) {
     case '(':
         sv_chop(whole, 1);
-        *expr = parse_expr(pool, whole);
+        *expr = parse_expr(pool, whole, -1);
         sv_chop(whole, 1);
         return 1;
     case '-':
         sv_chop(whole, 1);
         *expr = pool_new_expr(pool);
         (*expr)->type = ET_UNARY;
-        (*expr)->as.e_unary = parse_expr(pool, whole);
+        (*expr)->as.e_unary = parse_expr(pool, whole, -1);
         return 1;
     }
 
@@ -292,45 +303,28 @@ int parse_term(Expr **expr, Expr_Pool *pool, String_View *whole)
     return 1;
 }
 
-int parse_op(Expr **expr, Expr_Pool *pool, String_View *whole)
-{
-    switch (whole->data[0]) {
-    case '+': case '-':
-    case '*': case '/':
-    case '^': {
-        Expr *lhs = *expr;
-        int op = get_op(whole->data[0]);
-        if (op < 0) return -1;
-        sv_chop(whole, 1);
-        (*expr) = pool_new_expr(pool);
-        (*expr)->type = ET_BINOP;
-        (*expr)->as.e_binop.op = op;
-        (*expr)->as.e_binop.lhs = lhs;
-
-        if (op == OP_MUL || op == OP_DIV || op == OP_POW) {
-            if (!parse_term(&(*expr)->as.e_binop.rhs, pool, whole)) return -1;
-            return 1;
-        }
-
-        (*expr)->as.e_binop.rhs = parse_expr(pool, whole);
-    } break;
-    }
-    return 0;
-}
-
-Expr *parse_expr(Expr_Pool *pool, String_View *whole)
+Expr *parse_expr(Expr_Pool *pool, String_View *whole, int prec)
 {
     Expr *expr = NULL;
     *whole = sv_trim_left(*whole);
-    while (whole->count
-           && whole->data[0] != ')'
-           && whole->data[0] != ',') {
-        int ret;
+    if (!parse_term(&expr, pool, whole)) return NULL;
+    while (whole->count &&
+           whole->data[0] != ')' &&
+           whole->data[0] != ',') {
+        Expr *lhs;
+        int op;
         *whole = sv_trim_left(*whole);
         if (whole->count == 0) break;
-        if (!parse_term(&expr, pool, whole)) return NULL;
-        while ((ret = parse_op(&expr, pool, whole)) == 1) ;;
-        if (ret == -1) return NULL;
+        op = get_op(whole->data[0]);
+        if (op_prec(op) < prec) break;
+
+        lhs = expr;
+        expr = pool_new_expr(pool);
+        expr->type = ET_BINOP;
+        expr->as.e_binop.lhs = lhs;
+        expr->as.e_binop.op = op;
+        sv_chop(whole, 1);
+        expr->as.e_binop.rhs = parse_expr(pool, whole, op_prec(op));
     }
 
     return expr;
@@ -339,7 +333,7 @@ Expr *parse_expr(Expr_Pool *pool, String_View *whole)
 Expr *parse_expr_cstr(Expr_Pool *pool, const char *cstr)
 {
     String_View whole = sv_from_cstr(cstr);
-    return parse_expr(pool, &whole);
+    return parse_expr(pool, &whole, -1);
 }
 
 struct function {
