@@ -4,9 +4,13 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdarg.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
 
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_ttf.h>
+#include <GLFW/glfw3.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
 
 typedef struct {
     const char *data;
@@ -433,7 +437,7 @@ double eval_expr(Expr *expr, double x, struct functions *fncs)
     } break;
     case ET_VAR: {
         if (sv_eq_cstr(expr->as.e_var, "x")) return x;
-        if (sv_eq_cstr(expr->as.e_var, "t")) return SDL_GetTicks64()/1000.f;
+        if (sv_eq_cstr(expr->as.e_var, "t")) return glfwGetTime();
         return 1.0/0.0;
     } break;
     case ET_UNARY: {
@@ -484,11 +488,11 @@ struct function function(const char *name, int arity, union arity_func func)
     return f;
 }
 
-#define HEXCOLOR(x) \
-    (((x) >> 8*0) & 0xff), \
-    (((x) >> 8*1) & 0xff), \
-    (((x) >> 8*2) & 0xff), \
-    (((x) >> 8*3) & 0xff)
+#define HEXCOLOR(x)                   \
+    (float)(((x) >> 8*0) & 0xff)/255, \
+    (float)(((x) >> 8*1) & 0xff)/255, \
+    (float)(((x) >> 8*2) & 0xff)/255, \
+    (float)(((x) >> 8*3) & 0xff)/255
 
 typedef struct {
     double x, y;
@@ -497,6 +501,10 @@ typedef struct {
 typedef struct {
     int x, y;
 } vec2i;
+
+typedef struct {
+    int x, y, w, h;
+} Rect;
 
 struct context {
     double scale;
@@ -509,12 +517,13 @@ struct context {
     int text_size;
     int quit;
 
-    SDL_Rect border;
+    Rect border;
 
-    SDL_Renderer *renderer;
-    SDL_Texture *texture;
-    TTF_Font *font;
-    SDL_Window *window;
+    FT_Library ft_lib;
+    FT_Face font;
+
+    GLFWwindow *window;
+
     Expr_Pool expr_pool;
     Expr *expr;
     struct functions funcs;
@@ -526,33 +535,11 @@ struct context {
 
 int render_text(struct context *ctx, int x, int y, const char *fmt, ...)
 {
-    char buf[4096];
-    SDL_Surface *sfc, *sfc2;
-    SDL_Rect dst;
-    SDL_Rect src;
-    va_list va;
+    (void) ctx;
+    (void) x;
+    (void) y;
+    (void) fmt;
 
-    va_start(va, fmt);
-    vsprintf(buf, fmt, va);
-    va_end(va);
-
-    sfc = TTF_RenderUTF8_Blended(ctx->font, buf, *(SDL_Color*)&ctx->text_fg);
-    if (sfc == NULL) return 0;
-
-    dst.w = MIN(sfc->w, ctx->border.w);
-    dst.h = MIN(sfc->h, ctx->border.h);
-    dst.x = 0;
-    dst.y = 0;
-
-    sfc2 = SDL_ConvertSurfaceFormat(sfc, SDL_PIXELFORMAT_RGBA8888, 0);
-    SDL_FreeSurface(sfc);
-    SDL_UpdateTexture(ctx->texture, &dst, sfc2->pixels, sfc2->pitch);
-    SDL_FreeSurface(sfc2);
-    src = dst;
-    dst.x = x;
-    dst.y = y;
-    SDL_RenderCopy(ctx->renderer, ctx->texture, &src, &dst);
-    return dst.w;
 }
 
 double expr(struct context *ctx, double x)
@@ -561,93 +548,9 @@ double expr(struct context *ctx, double x)
     return eval_expr(ctx->expr, x, &ctx->funcs);
 }
 
-double expr_lhs(struct context *ctx, double x)
-{
-    if (ctx->expr == NULL) return 1.0/0.0;
-    if (ctx->expr->type != ET_BINOP) return 1.0/0.0;
-    if (ctx->expr->as.e_binop.lhs == NULL) return 1.0/0.0;
-    return eval_expr(ctx->expr->as.e_binop.lhs, x, &ctx->funcs);
-}
-
-double expr_rhs(struct context *ctx, double x)
-{
-    if (ctx->expr->as.e_binop.rhs == NULL) return 1.0/0.0;
-    return eval_expr(ctx->expr->as.e_binop.rhs, x, &ctx->funcs);
-}
-
-double screen_to_world_x(struct context *ctx, int px)
-{
-    return (((double)px/ctx->border.w)*2 - 1)*ctx->scale - ctx->pos.x;
-}
-
-double world_to_screen_x(struct context *ctx, double px)
-{
-    return ((px + ctx->pos.x)/ctx->scale + 1)/2*ctx->border.w;
-}
-
-double world_to_screen_y(struct context *ctx, double py)
-{
-    return ((py + ctx->pos.y)/ctx->scale + 1)/2*ctx->border.w;
-}
-
 void render(struct context *ctx)
 {
-    const int w = ctx->border.w;
-    const int h = ctx->border.h;
-    const int zero = world_to_screen_y(ctx, 0);
 
-    double x;
-    int px = 0, i;
-
-    ctx->text_fg = 0xffffffff;
-    SDL_RenderSetViewport(ctx->renderer, &ctx->border);
-
-    for (; px < w; px += 1) {
-        SDL_Rect r;
-        double v;
-        x = screen_to_world_x(ctx, px);
-        v = expr(ctx, x);
-
-        if (ctx->expr && ctx->expr->type == ET_BINOP &&
-            ((ctx->expr->as.e_binop.op == OP_GT) ||
-             (ctx->expr->as.e_binop.op == OP_LT) ||
-             (ctx->expr->as.e_binop.op == OP_GTE) ||
-             (ctx->expr->as.e_binop.op == OP_LTE) ||
-             (ctx->expr->as.e_binop.op == OP_EQ) ||
-             (ctx->expr->as.e_binop.op == OP_OR) ||
-             (ctx->expr->as.e_binop.op == OP_AND))) {
-            if (v) {
-                SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffcf32b0));
-                r.h = h; r.y = 0; r.x = px; r.w = 1;
-                SDL_RenderFillRect(ctx->renderer, &r);
-            }
-
-            if (!isfinite(v)) {
-                SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffb0a19f));
-                r.h = h; r.y = 0; r.x = px; r.w = 1;
-                SDL_RenderFillRect(ctx->renderer, &r);
-            }
-
-            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
-            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -expr_lhs(ctx, x)));
-            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffff00ff));
-            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -expr_rhs(ctx, x)));
-        } else {
-            SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xff00ffff));
-            SDL_RenderDrawPoint(ctx->renderer, px, world_to_screen_y(ctx, -v));
-        }
-    }
-
-    SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffffffff));
-    for (i = -100; i < 100; ++i) {
-        int x = world_to_screen_x(ctx, i);
-        SDL_RenderDrawLine(ctx->renderer, x, zero + 3, x, zero - 3);
-    }
-
-    SDL_RenderDrawLine(ctx->renderer, 0, zero, w, zero);
-    x = screen_to_world_x(ctx, ctx->cursor.x);
-    render_text(ctx, ctx->cursor.x, ctx->cursor.y - ctx->text_size - ctx->window_size.y + h, "%lf, %lf", x, expr_lhs(ctx, x));
-    SDL_RenderSetViewport(ctx->renderer, NULL);
 }
 
 float lerp(float a, float b, float t)
@@ -657,21 +560,8 @@ float lerp(float a, float b, float t)
 
 void render_expr(struct context *ctx)
 {
-    SDL_Rect cursor;
-    int text_w;
-    int h = ctx->border.h;
-    SDL_RenderSetViewport(ctx->renderer, &ctx->border);
+    (void) ctx;
 
-    text_w = render_text(ctx, 0, h/2 - ctx->text_size/2, ctx->expr_cstr);
-
-    SDL_SetRenderDrawColor(ctx->renderer, HEXCOLOR(0xffffffff));
-
-    cursor.w = 3;
-    cursor.h = ctx->text_size;
-
-    cursor.x = lerp(0, text_w, (float)ctx->expr_cur_pos/strlen(ctx->expr_cstr));
-    cursor.y = h/2 - ctx->text_size/2;
-    SDL_RenderFillRect(ctx->renderer, &cursor);
 }
 
 void interpolate(struct context *ctx)
@@ -684,7 +574,6 @@ void interpolate(struct context *ctx)
 
 int init_ctx(struct context *ctx);
 void deinit_ctx(struct context *ctx);
-void handle_events(struct context *ctx);
 void set_render_border(struct context *ctx, int x, int y, int w, int h);
 
 int main(void)
@@ -695,13 +584,12 @@ int main(void)
         return 1;
     }
 
-    while (!ctx.quit) {
+    while (!glfwWindowShouldClose(ctx.window)) {
         const int expr_height = 60;
-        handle_events(&ctx);
         interpolate(&ctx);
 
-        SDL_SetRenderDrawColor(ctx.renderer, HEXCOLOR(0xff181818));
-        SDL_RenderClear(ctx.renderer);
+        glClearColor(HEXCOLOR(0xff181818));
+        glClear(GL_COLOR_BUFFER_BIT);
 
         set_render_border(&ctx, 0, 0, ctx.window_size.x, expr_height);
         render_expr(&ctx);
@@ -709,7 +597,8 @@ int main(void)
         set_render_border(&ctx, 0, expr_height, ctx.window_size.x, ctx.window_size.y - expr_height);
         render(&ctx);
 
-        SDL_RenderPresent(ctx.renderer);
+        glfwSwapBuffers(ctx.window);
+        glfwPollEvents();
     }
 
     deinit_ctx(&ctx);
@@ -718,62 +607,46 @@ int main(void)
 
 void deinit_ctx(struct context *ctx)
 {
-    SDL_StopTextInput();
-    TTF_CloseFont(ctx->font);
-    TTF_Quit();
+    (void) ctx;
+    glfwTerminate();
 
-    SDL_DestroyRenderer(ctx->renderer);
-    SDL_DestroyWindow(ctx->window);
-
-    SDL_Quit();
+    FT_Done_Face(ctx->font);
+    FT_Done_FreeType(ctx->ft_lib);
 }
 
 int init_ctx(struct context *ctx)
 {
+    FT_Error err;
     ctx->target_scale = ctx->scale = 6;
     ctx->window_size.x = 800;
-    ctx->window_size.x = 600;
-
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
-        fprintf(stderr, "ERROR: could not initialize SDL: %s\n",
-                SDL_GetError());
-        return -1;
-    }
-
-    if (TTF_Init() < 0) {
-        fprintf(stderr, "ERROR: could not initialize TTF: %s\n",
-                TTF_GetError());
-        return -1;
-    }
+    ctx->window_size.y = 600;
 
     ctx->text_size = 24;
-    ctx->font = TTF_OpenFont("font.ttf", ctx->text_size);
-    if (ctx->font == NULL) {
-        fprintf(stderr, "ERROR: could not open font: %s\n",
-                TTF_GetError());
+
+    if (!glfwInit()) {
+        const char *desc;
+        glfwGetError(&desc);
+        fprintf(stderr, "ERROR: could not initialize GLFW: %s\n", desc);
         return -1;
     }
 
-    ctx->window = SDL_CreateWindow("Graphing Calculator", SDL_WINDOWPOS_CENTERED,
-                              SDL_WINDOWPOS_CENTERED, ctx->window_size.x,
-                              ctx->window_size.y, SDL_WINDOW_RESIZABLE|SDL_WINDOW_OPENGL);
+    if ((err = FT_Init_FreeType(&ctx->ft_lib))) {
+        fprintf(stderr, "ERROR: could not initialize FreeType: %s\n", FT_Error_String(err));
+        return -1;
+    }
+
+    if (FT_New_Face(ctx->ft_lib, "font.ttf", 0, &ctx->font)) {
+        fprintf(stderr, "ERROR: could not open font: %s\n", FT_Error_String(err));
+        return -1;
+    }
+
+    ctx->window = glfwCreateWindow(ctx->window_size.x, ctx->window_size.y, "Graphing Calculator", NULL, NULL);
     if (ctx->window == NULL) {
-        fprintf(stderr, "ERROR: could not create window: %s\n",
-                SDL_GetError());
+        fprintf(stderr, "ERROR: could not create window\n");
         return -1;
     }
 
-    ctx->renderer = SDL_CreateRenderer(ctx->window, -1, SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
-    if (ctx->renderer == NULL) {
-        fprintf(stderr, "ERROR: could not create renderer: %s\n",
-                SDL_GetError());
-        return -1;
-    }
-
-    ctx->texture = SDL_CreateTexture(ctx->renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_STREAMING,
-                                    ctx->window_size.x, ctx->window_size.y);
-    SDL_SetTextureBlendMode(ctx->texture, SDL_BLENDMODE_BLEND);
-    SDL_StartTextInput();
+    glfwMakeContextCurrent(ctx->window);
 
     ctx->expr_pool = new_expr_pool();
     add_function(&ctx->funcs, log_function());
@@ -784,21 +657,6 @@ int init_ctx(struct context *ctx)
     add_function(&ctx->funcs, function("mod", 2, a2(fmod)));
 
     return 0;
-}
-
-void on_window_event(struct context *ctx, SDL_Event *event)
-{
-    switch (event->window.event) {
-    case SDL_WINDOWEVENT_RESIZED: {
-        ctx->window_size.x = event->window.data1;
-        ctx->window_size.y = event->window.data2;
-        SDL_DestroyTexture(ctx->texture);
-        ctx->texture = SDL_CreateTexture(ctx->renderer, SDL_PIXELFORMAT_RGBA8888,
-                                         SDL_TEXTUREACCESS_STREAMING, ctx->window_size.x,
-                                         ctx->window_size.y);
-        SDL_SetTextureBlendMode(ctx->texture, SDL_BLENDMODE_BLEND);
-    } break;
-    }
 }
 
 void update_expr(struct context *ctx)
@@ -838,69 +696,6 @@ void print_expr(Expr *expr, int indent)
         print_expr(expr->as.e_unary, indent + 1);
         break;
     default: assert(0 && "not implemented");
-    }
-}
-
-void handle_keyboard(struct context *ctx, SDL_Event *event)
-{
-    switch (event->key.keysym.sym) {
-    case SDLK_BACKSPACE: {
-        ctx->expr_cur_pos -= !!ctx->expr_cur_pos;
-        memmove(&ctx->expr_cstr[ctx->expr_cur_pos], &ctx->expr_cstr[ctx->expr_cur_pos+1], strlen(ctx->expr_cstr) - ctx->expr_cur_pos);
-        update_expr(ctx);
-    } break;
-    case SDLK_LEFT: {
-        ctx->expr_cur_pos -= !!ctx->expr_cur_pos;
-    } break;
-    case SDLK_RIGHT: {
-        if ((size_t)ctx->expr_cur_pos >= strlen(ctx->expr_cstr)) break;
-        ctx->expr_cur_pos++;
-    } break;
-    case SDLK_UP: {
-        char *text = SDL_GetClipboardText();
-        strncpy(ctx->expr_cstr, text, sizeof(ctx->expr_cstr));
-        SDL_free(text);
-    } break;
-    case SDLK_DOWN: {
-        printf("%s\n", ctx->expr_cstr);
-    } break;
-    case SDLK_RETURN: {
-        print_expr(ctx->expr, 0);
-    } break;
-    }
-}
-
-void handle_text_input(struct context *ctx, SDL_Event *event)
-{
-    size_t i;
-    for (i = 0; i < sizeof(event->text.text) && event->text.text[i]; ++i) {
-        memmove(&ctx->expr_cstr[ctx->expr_cur_pos + 1], &ctx->expr_cstr[ctx->expr_cur_pos], strlen(ctx->expr_cstr) - ctx->expr_cur_pos);
-        ctx->expr_cstr[ctx->expr_cur_pos++] = event->text.text[i];
-    }
-    update_expr(ctx);
-}
-
-void handle_events(struct context *ctx)
-{
-    SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        switch (event.type) {
-        case SDL_QUIT: ctx->quit = 1; break;
-        case SDL_MOUSEWHEEL: {
-            ctx->target_scale += event.wheel.y*-ctx->scale*0.1;
-        } break;
-        case SDL_MOUSEMOTION: {
-            if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx->target_pos.x += event.motion.xrel*ctx->scale*0.001;
-            if (event.motion.state & SDL_MOUSEBUTTONDOWN) ctx->target_pos.y += event.motion.yrel*ctx->scale*0.001;
-            ctx->cursor.x = event.motion.x;
-            ctx->cursor.y = event.motion.y;
-        } break;
-        case SDL_WINDOWEVENT: {
-            on_window_event(ctx, &event);
-        } break;
-        case SDL_TEXTINPUT: handle_text_input(ctx, &event); break;
-        case SDL_KEYDOWN: handle_keyboard(ctx, &event); break;
-        }
     }
 }
 

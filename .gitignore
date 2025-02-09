@@ -1,2 +1,7 @@
 main
 font.ttf
+expr
+*.o
+tex
+gltext
+build
