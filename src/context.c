@@ -1,5 +1,6 @@
 #include "context.h"
 #include <assert.h>
+#include <math.h>
 
 #define DO_LOG 1
 #define DONT_LOG 0
@@ -212,7 +213,7 @@ static int create_text_shader(struct context *ctx)
 
 static int create_blank_shader(struct context *ctx)
 {
-    const char *vert_shader =
+    static const char *vert_shader =
         "#version 330 core\n"
         "layout (location = 0) in vec2 aPos;\n"
         "void main() {\n"
@@ -293,6 +294,31 @@ static void char_input(GLFWwindow *window, unsigned int codepoint)
             &_ctx->expr_buffer[_ctx->buffer_pos],
             strlen(_ctx->expr_buffer) - _ctx->buffer_pos);
     _ctx->expr_buffer[_ctx->buffer_pos++] = codepoint;
+
+    _ctx->expr_invalidated = 1;
+}
+
+static void curpos_callback(GLFWwindow *window, double x, double y)
+{
+    double xrel, yrel;
+
+    xrel = x - _ctx->mxp;
+    yrel = y - _ctx->myp;
+    _ctx->mxp = x;
+    _ctx->myp = y;
+
+    if (!glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT)) return;
+
+    _ctx->tx += (xrel/_ctx->width)*((float)_ctx->width/_ctx->height);
+    _ctx->ty += (yrel/_ctx->height);
+}
+
+static void scroll_callback(GLFWwindow *window, double WhoTFHaveSuchMouse, double yoffset)
+{
+    (void) window;
+    (void) WhoTFHaveSuchMouse;
+
+    _ctx->ts += yoffset*-_ctx->scale*0.1;
 }
 
 struct context *init(void)
@@ -311,6 +337,7 @@ struct context *init(void)
 
     ctx->width = 800;
     ctx->height = 600;
+    ctx->ts = ctx->scale = 6;
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
@@ -347,9 +374,12 @@ struct context *init(void)
     glfwSetWindowSizeCallback(ctx->window, resize_callback);
     glfwSetCharCallback(ctx->window, char_input);
     glfwSetKeyCallback(ctx->window, key_input);
+    glfwSetCursorPosCallback(ctx->window, curpos_callback);
+    glfwSetScrollCallback(ctx->window, scroll_callback);
     ctx->text_size = 1.f;
 
     ctx->pool = new_expr_pool();
+    update_expr(ctx);
 
     return ctx;
 }
@@ -364,6 +394,8 @@ void fini(struct context *ctx)
     glDeleteVertexArrays(1, &ctx->vao);
     glDeleteBuffers(1, &ctx->vbo);
     glDeleteProgram(ctx->text_program);
+    glDeleteProgram(ctx->blank_program);
+    glDeleteProgram(ctx->expr_program);
 
     glfwDestroyWindow(ctx->window);
     glfwTerminate();
@@ -406,6 +438,110 @@ void render_expr(struct context *ctx)
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), NULL);
     glEnableVertexAttribArray(0);
     glUseProgram(ctx->blank_program);
+
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+}
+
+void interpolate(struct context *ctx)
+{
+    const float k = 0.3;
+    ctx->scale = fmaxf(lerp(ctx->scale, ctx->ts, k), 1e-2);
+    ctx->x = lerp(ctx->x, ctx->tx, k);
+    ctx->y = lerp(ctx->y, ctx->ty, k);
+}
+
+String_Builder generate_shader(Expr *expr)
+{
+    String_Builder sb = {0};
+
+    sb_push_cstr(&sb, "#version 330 core\n");
+    sb_push_cstr(&sb, "uniform vec2 pos;\n");
+    sb_push_cstr(&sb, "uniform vec2 res;\n");
+    sb_push_cstr(&sb, "uniform float scale;\n");
+    sb_push_cstr(&sb, "out vec4 FragColor;\n");
+    sb_push_cstr(&sb, "in vec2 TexCoords;\n");
+    sb_push_cstr(&sb, "void main() {\n");
+    sb_push_cstr(&sb, "    vec2 coords = (TexCoords - pos*vec2(1.0, -1.0) - vec2(0.5, 0.5))*vec2(res.x/res.y, 1)*scale;\n");
+    sb_push_cstr(&sb, "    if (abs(coords.x*coords.x - coords.y) <= (1/res.y)*scale) {\n");
+    sb_push_cstr(&sb, "        FragColor = vec4(1.0, 0.0, 0.0, 1.0);\n");
+    sb_push_cstr(&sb, "    } else if (abs(coords.x) < (1/res.y)*scale || abs(coords.y) < (1/res.y)*scale) {\n");
+    sb_push_cstr(&sb, "        FragColor = vec4(vec3(1.0), 1.0);\n");
+    sb_push_cstr(&sb, "    } else {\n");
+    sb_push_cstr(&sb, "        FragColor = vec4(0.0);\n");
+    sb_push_cstr(&sb, "    }\n");
+    sb_push_cstr(&sb, "}\n");
+
+    return sb;
+}
+
+void update_expr(struct context *ctx)
+{
+    if (!ctx->expr_invalidated) return;
+    ctx->expr_invalidated = 0;
+
+    ctx->pool.pos = 0;
+    ctx->expr = parse_expr(ctx->expr_buffer, &ctx->pool);
+    if (!ctx->expr) return;
+    String_Builder shader = generate_shader(ctx->expr);
+
+    const char *vert_shader =
+        "#version 330 core\n"
+        "layout (location = 0) in vec4 vertex;\n"
+        "out vec2 TexCoords;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(vertex.xy, 0.0, 1.0);\n"
+        "    TexCoords = vertex.zw;\n"
+        "}\n";
+
+    ctx->expr_program = compile_shader_sv(sv_from_cstr(vert_shader), (String_View) {
+            .data = shader.items,
+            .count = shader.count,
+        });
+
+    free(shader.items);
+}
+
+void render_field(struct context *ctx)
+{
+    int x, y;
+    int h, w;
+
+    w = ctx->width;
+    y = 90;
+    h = ctx->height - y;
+    x = 0;
+    y = ctx->height - y;
+    y -= h;
+
+    float vertices[] = {
+        // 0-1   3
+        // |/   /|
+        // 2   5-4
+        x    , y,     0.0, 0.0,
+        x + w, y,     1.0, 0.0,
+        x    , y + h, 0.0, 1.0,
+        x + w, y,     1.0, 0.0,
+        x + w, y + h, 1.0, 1.0,
+        x    , y + h, 0.0, 1.0,
+    };
+
+    for (int i = 0; i < 6; i++) {
+        vertices[i*4 + 0] = vertices[i*4 + 0]/ctx->width*2.f - 1.f;
+        vertices[i*4 + 1] = vertices[i*4 + 1]/ctx->height*2.f - 1.f;
+    }
+
+    glBindVertexArray(ctx->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ctx->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), NULL);
+    glEnableVertexAttribArray(0);
+
+    glUseProgram(ctx->expr_program);
+    glUniform1f(glGetUniformLocation(ctx->expr_program, "scale"), ctx->scale);
+    glUniform2f(glGetUniformLocation(ctx->expr_program, "pos"), ctx->x, ctx->y);
+    glUniform2f(glGetUniformLocation(ctx->expr_program, "res"), w, h);
 
     glDrawArrays(GL_TRIANGLES, 0, 6);
     glBindBuffer(GL_ARRAY_BUFFER, 0);

@@ -28,7 +28,13 @@ int main(void)
         glClear(GL_COLOR_BUFFER_BIT);
         ctx->text_size = 0.7;
 
+        char buf[100];
+        sprintf(buf, "%f %f", ctx->x, ctx->y);
+        interpolate(ctx);
         render_expr(ctx);
+        update_expr(ctx);
+        render_field(ctx);
+        put_text(ctx, 0, 100, buf);
 
         glfwSwapBuffers(ctx->window);
     }

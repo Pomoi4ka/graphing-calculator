@@ -15,6 +15,11 @@ struct context {
     GLFWwindow *window;
     int width, height;
 
+    double mxp, myp;
+
+    float tx, ty, ts;
+    float x, y, scale;
+
     int blank_program;
     int text_program;
     FT_Library ft;
@@ -28,6 +33,8 @@ struct context {
     Expr *expr;
     char expr_buffer[512];
     int buffer_pos;
+    int expr_invalidated;
+    int expr_program;
 };
 
 struct context *init(void);
@@ -35,5 +42,8 @@ void fini(struct context *);
 int load_font(struct context *, const char *path);
 int put_text(struct context *, int x, int y, const char *text);
 void render_expr(struct context *);
+void interpolate(struct context *);
+void update_expr(struct context *);
+void render_field(struct context *);
 
 #endif
