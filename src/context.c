@@ -64,9 +64,9 @@ int put_text(struct context *ctx, int x, int y, const char *text)
                  GL_RED, GL_UNSIGNED_BYTE, pixels);
 
     float w = iw*ctx->text_size, h = ih*ctx->text_size;
+    y -= h;
 
-#define VERT_COUNT 6
-    float vertices[VERT_COUNT][4] = {
+    float vertices[6][4] = {
         { x,     y + h,    0.0, 0.0 },
         { x,     y,        0.0, 1.0 },
         { x + w, y,        1.0, 1.0 },
@@ -75,9 +75,9 @@ int put_text(struct context *ctx, int x, int y, const char *text)
         { x + w, y + h,    1.0, 0.0 }
     };
 
-    for (int i = 0; i < VERT_COUNT; ++i) {
-        vertices[i][0] = vertices[i][0]/ctx->width*2 - 1;
-        vertices[i][1] = vertices[i][1]/ctx->height*2 - 1;
+    for (int i = 0; i < 6; ++i) {
+        vertices[i][0] = vertices[i][0]/ctx->width*2.f - 1.f;
+        vertices[i][1] = vertices[i][1]/ctx->height*2.f - 1.f;
     }
 
     glUseProgram(ctx->text_program);
@@ -86,19 +86,21 @@ int put_text(struct context *ctx, int x, int y, const char *text)
 
     glBindTexture(GL_TEXTURE_2D, ctx->text_tex);
 
+    glBindVertexArray(ctx->vao);
     glBindBuffer(GL_ARRAY_BUFFER, ctx->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), NULL, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), 0);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-    glDrawArrays(GL_TRIANGLES, 0, VERT_COUNT);
-#undef VERT_COUNT
+    glDrawArrays(GL_TRIANGLES, 0, 6);
 
     glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
 
     free(pixels);
 
-    return px;
+    return iw;
 }
 
 int load_font(struct context *ctx, const char *path)
@@ -108,7 +110,7 @@ int load_font(struct context *ctx, const char *path)
         return -1;
     }
 
-    FT_Set_Pixel_Sizes(ctx->font, 0, 48*2);
+    FT_Set_Pixel_Sizes(ctx->font, 0, 48);
 
     return 0;
 }
@@ -141,10 +143,48 @@ static int check_program_link_status(int program, int log)
     return -1;
 }
 
-static int create_text_shader(struct context *ctx)
+static int compile_shader_sv(String_View vert_source, String_View frag_source)
 {
     int vert, frag, program;
 
+    vert = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vert, 1, &vert_source.data, (int *)&vert_source.count);
+    glCompileShader(vert);
+
+    if (check_shader_compile_status(vert, DO_LOG) < 0) {
+        return -1;
+    }
+
+    frag = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(frag, 1, &frag_source.data, (int *)&frag_source.count);
+    glCompileShader(frag);
+
+    if (check_shader_compile_status(frag, DO_LOG) < 0) {
+        return -1;
+    }
+
+    program = glCreateProgram();
+    glAttachShader(program, vert);
+    glAttachShader(program, frag);
+    glLinkProgram(program);
+
+    if (check_program_link_status(program, DO_LOG) < 0) {
+        return -1;
+    }
+
+    glDeleteShader(vert);
+    glDeleteShader(frag);
+
+    return program;
+}
+
+static int compile_shader(const char *vert, const char *frag)
+{
+    return compile_shader_sv(sv_from_cstr(vert), sv_from_cstr(frag));
+}
+
+static int create_text_shader(struct context *ctx)
+{
     const char *vert_shader =
         "#version 330 core\n"
         "layout (location = 0) in vec4 vertex;\n"
@@ -165,36 +205,28 @@ static int create_text_shader(struct context *ctx)
         "    color = vec4(textColor, 1.0) * sampled;\n"
         "}\n";
 
-    vert = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vert, 1, &vert_shader, NULL);
-    glCompileShader(vert);
+    ctx->text_program = compile_shader(vert_shader, frag_shader);
 
-    if (check_shader_compile_status(vert, DO_LOG) < 0) {
-        return -1;
-    }
+    return ctx->text_program;
+}
 
-    frag = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(frag, 1, &frag_shader, NULL);
-    glCompileShader(frag);
+static int create_blank_shader(struct context *ctx)
+{
+    const char *vert_shader =
+        "#version 330 core\n"
+        "layout (location = 0) in vec2 aPos;\n"
+        "void main() {\n"
+        "    gl_Position = vec4(aPos, 0.0, 1.0);\n"
+        "}\n";
 
-    if (check_shader_compile_status(frag, DO_LOG) < 0) {
-        return -1;
-    }
-
-    program = glCreateProgram();
-    glAttachShader(program, vert);
-    glAttachShader(program, frag);
-    glLinkProgram(program);
-
-    if (check_program_link_status(program, DO_LOG) < 0) {
-        return -1;
-    }
-
-    glDeleteShader(vert);
-    glDeleteShader(frag);
-    ctx->text_program = program;
-
-    return 0;
+    const char *frag_shader =
+        "#version 330 core\n"
+        "out vec4 FragColor;\n"
+        "void main() {\n"
+        "    FragColor = vec4(1.0, 1.0, 1.0, 1.0);\n"
+        "}\n";
+    ctx->blank_program = compile_shader(vert_shader, frag_shader);
+    return ctx->blank_program;
 }
 
 static int text_render_init(struct context *ctx)
@@ -202,6 +234,7 @@ static int text_render_init(struct context *ctx)
     FT_Init_FreeType(&ctx->ft);
 
     if (create_text_shader(ctx) < 0) return -1;
+    if (create_blank_shader(ctx) < 0) return -1;
 
     glUseProgram(ctx->text_program);
     glUniform3f(glGetUniformLocation(ctx->text_program, "textColor"), 1.f, 1.f, 1.f);
@@ -217,7 +250,7 @@ static int text_render_init(struct context *ctx)
     return 0;
 }
 
-struct context *_ctx = NULL;
+static struct context *_ctx = NULL;
 
 static void resize_callback(GLFWwindow *window, int width, int height)
 {
@@ -225,6 +258,41 @@ static void resize_callback(GLFWwindow *window, int width, int height)
     glViewport(0, 0, width, height);
     _ctx->width = width;
     _ctx->height = height;
+}
+
+static void key_input(GLFWwindow *window, int key, int scancode, int action, int mods)
+{
+    (void) window;
+    (void) scancode;
+    (void) action;
+    (void) mods;
+    if (action == GLFW_RELEASE) return;
+    switch (key) {
+    case GLFW_KEY_BACKSPACE:
+        if (!_ctx->buffer_pos) break;
+        memmove(&_ctx->expr_buffer[_ctx->buffer_pos - 1],
+                &_ctx->expr_buffer[_ctx->buffer_pos],
+                strlen(_ctx->expr_buffer) - _ctx->buffer_pos + 1);
+        _ctx->buffer_pos--;
+        break;
+    case GLFW_KEY_LEFT:
+        if (_ctx->buffer_pos) _ctx->buffer_pos--;
+        break;
+    case GLFW_KEY_RIGHT:
+        if (_ctx->buffer_pos < (int)strlen(_ctx->expr_buffer))
+            _ctx->buffer_pos++;
+        break;
+    default: {}
+    }
+}
+
+static void char_input(GLFWwindow *window, unsigned int codepoint)
+{
+    (void) window;
+    memmove(&_ctx->expr_buffer[_ctx->buffer_pos + 1],
+            &_ctx->expr_buffer[_ctx->buffer_pos],
+            strlen(_ctx->expr_buffer) - _ctx->buffer_pos);
+    _ctx->expr_buffer[_ctx->buffer_pos++] = codepoint;
 }
 
 struct context *init(void)
@@ -268,9 +336,7 @@ struct context *init(void)
     glGenBuffers(1, &ctx->vbo);
     glBindVertexArray(ctx->vao);
     glBindBuffer(GL_ARRAY_BUFFER, ctx->vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(float) * 6 * 4, NULL, GL_DYNAMIC_DRAW);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, 4 * sizeof(float), 0);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
 
@@ -279,13 +345,19 @@ struct context *init(void)
     glViewport(0, 0, ctx->width, ctx->height);
     _ctx = ctx;
     glfwSetWindowSizeCallback(ctx->window, resize_callback);
+    glfwSetCharCallback(ctx->window, char_input);
+    glfwSetKeyCallback(ctx->window, key_input);
     ctx->text_size = 1.f;
+
+    ctx->pool = new_expr_pool();
 
     return ctx;
 }
 
 void fini(struct context *ctx)
 {
+    free(ctx->pool.mem);
+
     FT_Done_Face(ctx->font);
     FT_Done_FreeType(ctx->ft);
 
@@ -296,4 +368,46 @@ void fini(struct context *ctx)
     glfwDestroyWindow(ctx->window);
     glfwTerminate();
     free(ctx);
+}
+
+float lerp(float a, float b, float t);
+
+void render_expr(struct context *ctx)
+{
+    int ox = 10, y = 10;
+    int bl = strlen(ctx->expr_buffer);
+    int text_width = put_text(ctx, ox, y, ctx->expr_buffer);
+    int w = 3, h = 56*ctx->text_size;
+    int x = lerp(0, text_width, (float) ctx->buffer_pos / (bl ? bl : 1))*ctx->text_size + ox;
+
+    y = ctx->height - y;
+    y -= h;
+
+    float vertices[] = {
+        // 0-1   3
+        // |/   /|
+        // 2   5-4
+        x    , y,
+        x + w, y,
+        x    , y + h,
+        x + w, y,
+        x + w, y + h,
+        x    , y + h,
+    };
+
+    for (int i = 0; i < 6; i++) {
+        vertices[i*2 + 0] = vertices[i*2 + 0]/ctx->width*2.f - 1.f;
+        vertices[i*2 + 1] = vertices[i*2 + 1]/ctx->height*2.f - 1.f;
+    }
+
+    glBindVertexArray(ctx->vao);
+    glBindBuffer(GL_ARRAY_BUFFER, ctx->vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), NULL);
+    glEnableVertexAttribArray(0);
+    glUseProgram(ctx->blank_program);
+
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
 }

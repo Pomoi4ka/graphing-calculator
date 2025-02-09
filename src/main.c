@@ -1,12 +1,18 @@
 #include <stdio.h>
 
 #include "context.h"
+#include "expr.h"
 
 #define HEXCOLOR(c)                   \
     (float)(((c) >> 8*0) & 0xff)/255, \
     (float)(((c) >> 8*1) & 0xff)/255, \
     (float)(((c) >> 8*2) & 0xff)/255, \
     (float)(((c) >> 8*3) & 0xff)/255
+
+float lerp(float a, float b, float t)
+{
+    return (b - a)*t + a;
+}
 
 int main(void)
 {
@@ -16,17 +22,13 @@ int main(void)
         return 1;
     }
 
-    double x = 0, y = 0;
     while (!glfwWindowShouldClose(ctx->window)) {
         glfwPollEvents();
         glClearColor(HEXCOLOR(0xff181818));
         glClear(GL_COLOR_BUFFER_BIT);
+        ctx->text_size = 0.7;
 
-        glfwGetCursorPos(ctx->window, &x, &y);
-
-        char buf[100];
-        sprintf(buf, "%.2f %d", y, ctx->height);
-        put_text(ctx, x, y, buf);
+        render_expr(ctx);
 
         glfwSwapBuffers(ctx->window);
     }
